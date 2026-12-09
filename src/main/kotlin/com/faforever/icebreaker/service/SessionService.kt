@@ -19,7 +19,6 @@ import io.quarkus.security.identity.SecurityIdentity
 import io.smallrye.jwt.build.Jwt
 import io.smallrye.mutiny.Multi
 import io.smallrye.mutiny.Uni
-import io.smallrye.mutiny.helpers.MultiEmitterProcessor
 import io.smallrye.mutiny.infrastructure.Infrastructure
 import io.smallrye.reactive.messaging.annotations.Blocking
 import io.vertx.core.json.JsonObject
@@ -38,9 +37,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private val LOG: Logger = LoggerFactory.getLogger(SessionService::class.java)
 
-// Events of one subscriber that may wait while its announcement is published (a game has at most 16 players).
-private const val EVENT_BUFFER_SIZE = 256
-
 @Singleton
 class SessionService(
     sessionHandlers: Instance<SessionHandler>,
@@ -57,8 +53,7 @@ class SessionService(
     meterRegistry: MeterRegistry,
 ) {
     private val activeSessionHandlers = sessionHandlers.filter { it.active }
-    private val localEventEmitter = MultiEmitterProcessor.create<EventMessage>()
-    private val localEventBroadcast: Multi<EventMessage> = localEventEmitter.toMulti().broadcast().toAllSubscribers()
+    private val localEventSubscribers = LocalEventSubscribers()
 
     /**
      * Number of currently active SSE event subscriptions (see [listenForEventMessages]).
@@ -250,21 +245,13 @@ class SessionService(
                 }
             }
         }.onItem().transformToMulti {
-            localEventBroadcast
-                .filter { event -> event.gameId == gameId && (event.recipientId == userId || (event.recipientId == null && event.senderId != userId)) }
-                // Events that arrive while the announcement below is being published, before the client
-                // requests any, wait here instead of being dropped by the hot broadcast.
-                .onOverflow().buffer(EVENT_BUFFER_SIZE)
-                // Announce the subscriber only once it receives the broadcast: the others react to the
-                // ConnectedMessage at once (e.g. with an ICE offer), and the broadcast does not replay, so an
-                // event sent before the subscription was lost. The stream starts once the announcement is
-                // published, and fails if publishing fails, so the client reconnects and announces again.
-                .onSubscription().call { _ ->
-                    LOG.debug("Subscription to gameId $gameId events established")
-                    Uni.createFrom().completionStage(
-                        rabbitmqEventEmitter.send(ConnectedMessage(gameId = gameId, senderId = userId)),
-                    )
-                }
+            // Announce the subscriber only once it is registered: the others react to the ConnectedMessage at once
+            // (e.g. with an ICE offer), and events are not replayed, so one sent before the registration was lost.
+            // A failed announcement fails the stream, so the client reconnects and announces again.
+            localEventSubscribers.subscribe(gameId, userId) {
+                LOG.debug("Subscription to gameId $gameId events established")
+                rabbitmqEventEmitter.send(ConnectedMessage(gameId = gameId, senderId = userId))
+            }
         }.onSubscription().invoke { _ ->
             val active = activeSubscriberCount.incrementAndGet()
             LOG.debug("Event subscriber added for gameId {} userId {}, active subscribers: {}", gameId, userId, active)
@@ -307,7 +294,7 @@ class SessionService(
     fun onEventMessage(eventMessage: JsonObject) {
         LOG.debug("Received event message: {}", eventMessage)
         val parsedMessage = objectMapper.convertValue<EventMessage>(eventMessage.map)
-        localEventEmitter.emit(parsedMessage)
+        localEventSubscribers.publish(parsedMessage)
     }
 
     fun onLogsPushed(gameId: Long, logs: List<LogMessage>) {
