@@ -38,6 +38,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private val LOG: Logger = LoggerFactory.getLogger(SessionService::class.java)
 
+// Events of one subscriber that may wait while its announcement is published (a game has at most 16 players).
+private const val EVENT_BUFFER_SIZE = 256
+
 @Singleton
 class SessionService(
     sessionHandlers: Instance<SessionHandler>,
@@ -249,12 +252,18 @@ class SessionService(
         }.onItem().transformToMulti {
             localEventBroadcast
                 .filter { event -> event.gameId == gameId && (event.recipientId == userId || (event.recipientId == null && event.senderId != userId)) }
+                // Events that arrive while the announcement below is being published, before the client
+                // requests any, wait here instead of being dropped by the hot broadcast.
+                .onOverflow().buffer(EVENT_BUFFER_SIZE)
                 // Announce the subscriber only once it receives the broadcast: the others react to the
                 // ConnectedMessage at once (e.g. with an ICE offer), and the broadcast does not replay, so an
-                // event sent in between was lost.
-                .onSubscription().invoke { _ ->
+                // event sent before the subscription was lost. The stream starts once the announcement is
+                // published, and fails if publishing fails, so the client reconnects and announces again.
+                .onSubscription().call { _ ->
                     LOG.debug("Subscription to gameId $gameId events established")
-                    rabbitmqEventEmitter.send(ConnectedMessage(gameId = gameId, senderId = userId))
+                    Uni.createFrom().completionStage(
+                        rabbitmqEventEmitter.send(ConnectedMessage(gameId = gameId, senderId = userId)),
+                    )
                 }
         }.onSubscription().invoke { _ ->
             val active = activeSubscriberCount.incrementAndGet()
