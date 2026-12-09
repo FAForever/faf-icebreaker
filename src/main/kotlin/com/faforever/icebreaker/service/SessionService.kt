@@ -246,15 +246,16 @@ class SessionService(
                     )
                 }
             }
-        }.flatMap {
-            // Send message after processing stats persistence or increment
-            Uni.createFrom()
-                .completionStage(rabbitmqEventEmitter.send(ConnectedMessage(gameId = gameId, senderId = userId)))
         }.onItem().transformToMulti {
-            LOG.debug("Subscription to gameId $gameId events established")
-
             localEventBroadcast
                 .filter { event -> event.gameId == gameId && (event.recipientId == userId || (event.recipientId == null && event.senderId != userId)) }
+                // Announce the subscriber only once it receives the broadcast: the others react to the
+                // ConnectedMessage at once (e.g. with an ICE offer), and the broadcast does not replay, so an
+                // event sent in between was lost.
+                .onSubscription().invoke { _ ->
+                    LOG.debug("Subscription to gameId $gameId events established")
+                    rabbitmqEventEmitter.send(ConnectedMessage(gameId = gameId, senderId = userId))
+                }
         }.onSubscription().invoke { _ ->
             val active = activeSubscriberCount.incrementAndGet()
             LOG.debug("Event subscriber added for gameId {} userId {}, active subscribers: {}", gameId, userId, active)
