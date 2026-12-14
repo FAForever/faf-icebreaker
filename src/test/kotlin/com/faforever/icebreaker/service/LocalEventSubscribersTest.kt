@@ -75,4 +75,29 @@ class LocalEventSubscribersTest {
 
         assertThat(subscribers.size).isZero()
     }
+
+    @Test
+    fun `a failed announcement ends the stream at once, even with events waiting`() {
+        val announcement = CompletableFuture<Void>()
+        val events = subscribers.subscribe(gameId = 1, userId = 1) { announcement }
+            .subscribe().withSubscriber(AssertSubscriber.create<EventMessage>(0))
+        subscribers.publish(ConnectedMessage(gameId = 1, senderId = 2)) // waits: nothing requested yet
+
+        announcement.completeExceptionally(IllegalStateException("broker down"))
+
+        events.assertFailedWith(IllegalStateException::class.java, "broker down")
+        assertThat(subscribers.size).isZero()
+    }
+
+    @Test
+    fun `a stream that falls too far behind fails and is unregistered`() {
+        val events = subscribers.subscribe(gameId = 1, userId = 1) { announced() }
+            .subscribe().withSubscriber(AssertSubscriber.create<EventMessage>(0))
+
+        // The buffer holds BUFFER_SIZE events, and the merge in front of the subscriber one more.
+        repeat(LocalEventSubscribers.BUFFER_SIZE + 2) { subscribers.publish(ConnectedMessage(gameId = 1, senderId = 2)) }
+
+        events.assertFailedWith(io.smallrye.mutiny.subscription.BackPressureFailure::class.java)
+        assertThat(subscribers.size).isZero()
+    }
 }
