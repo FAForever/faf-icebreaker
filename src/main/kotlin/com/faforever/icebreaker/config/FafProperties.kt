@@ -1,10 +1,21 @@
 package com.faforever.icebreaker.config
 
 import io.smallrye.config.ConfigMapping
+import java.util.Optional
 
 @ConfigMapping(prefix = "faf")
 interface FafProperties {
     fun selfUrl(): String
+
+    /**
+     * The main domain, for instance `faforever.com`.
+     */
+    fun domain(): String
+
+    /**
+     * The regions FAF is reachable in besides its main domain. For instance `ru` for `api.ru.faforever.com`.
+     */
+    fun regions(): Optional<List<String>>
 
     /**
      * Must start with a letter, otherwise potential conflicts in Xirsys!

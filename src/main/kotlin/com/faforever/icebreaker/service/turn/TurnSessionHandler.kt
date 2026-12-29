@@ -25,6 +25,7 @@ class TurnSessionHandler(
     val turnServerRepository: TurnServerRepository,
     val securityIdentity: SecurityIdentity,
     val hetznerFirewallService: HetznerFirewallService,
+    val requestRegion: RequestRegion,
 ) : SessionHandler {
     // if you don't want to use it, leave the SQL table empty
     override val active = true
@@ -44,8 +45,7 @@ class TurnSessionHandler(
                 false
             }
 
-        return turnServerRepository
-            .findActive()
+        return findServersForRequest()
             // On firewall sync failure, the client's IP isn't whitelisted, so it can't
             // reach the firewalled servers. Omit those but keep the non-firewalled ones.
             .filter { firewallSynced || !it.hetznerFirewall }
@@ -67,7 +67,15 @@ class TurnSessionHandler(
 
     override fun deletePeerSession(id: String, userId: Long) = hetznerFirewallService.removeWhitelistForSessionUser(sessionId = id, userId = userId)
 
-    override fun getIceServers() = turnServerRepository.findActive().map { Server(id = it.host, region = it.region) }
+    override fun getIceServers() = findServersForRequest().map { Server(id = it.host, region = it.region) }
+
+    /**
+     * The active servers without those of other regions: they would be a detour, and the ICE adapters use
+     * every server they get.
+     */
+    private fun findServersForRequest(): List<TurnServerEntity> = turnServerRepository
+        .findActive()
+        .filter { !requestRegion.isRegional(it.region) || requestRegion.isCurrent(it.region) }
 
     private fun buildHmac(
         sessionName: String,

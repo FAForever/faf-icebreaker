@@ -58,6 +58,10 @@ quarkus:
 
 faf:
   self-url: ${SELF_URL:https://ice.faforever.com}
+  domain: ${FAF_DOMAIN:faforever.com}
+  # Comma separated, e.g. "ru" for api.ru.faforever.com. A TURN server whose region is in this list
+  # is only handed out to players who use that regional domain.
+  regions: ${FAF_REGIONS:}
   environment: ${ENVIRONMENT:dev}
   force-relay: ${FORCE_RELAY:false}
   real-ip-header: ${REAL_IP_HEADER:X-Real-Ip}
